@@ -231,6 +231,7 @@ int asprintf(char **restrict strp, const char *restrict format, ...)
 
 struct timezone;
 
+#ifndef AROS_EMUL_NO_GETTIMEOFDAY
 int gettimeofday (struct timeval * tv,struct timezone * tz)
 {
     struct MsgPort * timerport = CreateMsgPort();
@@ -256,6 +257,7 @@ int gettimeofday (struct timeval * tv,struct timezone * tz)
 
     return 0;
 }
+#endif /* AROS_EMUL_NO_GETTIMEOFDAY */
 
 int usleep (useconds_t usec)
 {

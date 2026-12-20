@@ -536,6 +536,7 @@ extern int intelhd_ring_fini(struct IntelHDCardData *carddata, ULONG engine);
  * PPGTT.  With more than one, the submit path forces a TLB/state-cache
  * invalidate per batch so aliased fixed addresses cannot leak between them. */
 extern void intelhd_ring_set_pipe_screens(ULONG n);
+extern void intelhd_ring_reset_ppgtt(struct IntelHDCardData *carddata);
 #if INTEL_ASYNC_SUBMIT
 extern void intelhd_ring_wait_3d(struct IntelHDCardData *carddata);
 #endif

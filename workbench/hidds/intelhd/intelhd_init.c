@@ -19,11 +19,8 @@
 APTR IntelHDMemPool;
 struct SignalSemaphore globalLock;
 struct IntelHDCardData *globalcarddataptr;
-#if INTEL_NO_GALLIUM
-/* The ring diagnostics reference this counter, normally owned by the gallium
- * class. Provide it for the 2D-only build. */
+/* Frame counter referenced by the ring diagnostics. */
 int iris_aros_frame;
-#endif
 /* GLOBALS END */
 
 static ULONG IntelHD_Init(LIBBASETYPEPTR LIBBASE)

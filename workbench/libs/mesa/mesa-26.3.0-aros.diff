@@ -2916,3 +2916,110 @@ diff -ruN mesa-26.3.0/src/vulkan/runtime/vk_image.h mesa-26.3.0.aros/src/vulkan/
     /* VK_EXT_drm_format_modifier
      *
      * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
+
+diff -ruN mesa-26.3.0/src/gallium/drivers/iris/iris_bufmgr.c mesa-26.3.0.aros/src/gallium/drivers/iris/iris_bufmgr.c
+--- mesa-26.3.0/src/gallium/drivers/iris/iris_bufmgr.c	2026-11-09 22:57:02.000000000 +0100
++++ mesa-26.3.0.aros/src/gallium/drivers/iris/iris_bufmgr.c	2026-12-20 16:51:50.990648871 +0100
+@@ -1971,7 +1971,9 @@
+ 
+    intel_virtio_unref_fd(bufmgr->fd);
+ 
++#ifndef __AROS__
+    close(bufmgr->fd);
++#endif
+ 
+    simple_mtx_unlock(&bufmgr->lock);
+ 
+@@ -2463,9 +2465,14 @@
+     * Don't do this! Ensure that each library/bufmgr has its own device
+     * fd so that its namespace does not clash with another.
+     */
++#ifdef __AROS__
++   /* The in-process DRM layer uses a token fd; no descriptor to duplicate. */
++   bufmgr->fd = fd;
++#else
+    bufmgr->fd = os_dupfd_cloexec(fd);
+    if (bufmgr->fd == -1)
+       goto error_dup;
++#endif
+ 
+    intel_virtio_ref_fd(bufmgr->fd);
+ 
+@@ -2640,7 +2647,9 @@
+    iris_bufmgr_destroy_global_vm(bufmgr);
+ error_init_vm:
+    intel_virtio_unref_fd(bufmgr->fd);
++#ifndef __AROS__
+    close(bufmgr->fd);
++#endif
+ error_dup:
+    free(bufmgr);
+    return NULL;
+@@ -2682,16 +2691,25 @@
+    struct intel_device_info devinfo;
+    struct stat st;
+ 
++#ifdef __AROS__
++   /* No DRM device node: one device, share the bufmgr across screens. */
++   memset(&st, 0, sizeof(st));
++#else
+    if (fstat(fd, &st))
+       return NULL;
++#endif
+ 
+    struct iris_bufmgr *bufmgr = NULL;
+ 
+    simple_mtx_lock(&global_bufmgr_list_mutex);
+    list_for_each_entry(struct iris_bufmgr, iter_bufmgr, &global_bufmgr_list, link) {
+       struct stat iter_st;
++#ifdef __AROS__
++      memset(&iter_st, 0, sizeof(iter_st));
++#else
+       if (fstat(iter_bufmgr->fd, &iter_st))
+          continue;
++#endif
+ 
+       if (st.st_rdev == iter_st.st_rdev) {
+          assert(iter_bufmgr->bo_reuse == bo_reuse);
+diff -ruN mesa-26.3.0/src/gallium/drivers/iris/iris_draw.c mesa-26.3.0.aros/src/gallium/drivers/iris/iris_draw.c
+--- mesa-26.3.0/src/gallium/drivers/iris/iris_draw.c	2026-11-09 22:57:02.000000000 +0100
++++ mesa-26.3.0.aros/src/gallium/drivers/iris/iris_draw.c	2026-12-20 16:51:50.997598357 +0100
+@@ -180,8 +180,13 @@
+ iris_use_draw_indirect_generation(const struct iris_screen *screen,
+                                   const struct pipe_draw_indirect_info *dindirect)
+ {
++#ifdef __AROS__
++   /* No host clang/mesa_clc to generate the indirect draw shader kernels. */
++   return false;
++#else
+    return dindirect != NULL &&
+           dindirect->draw_count >= screen->driconf.generated_indirect_threshold;
++#endif
+ }
+ 
+ static void
+diff -ruN mesa-26.3.0/src/gallium/drivers/iris/iris_screen.c mesa-26.3.0.aros/src/gallium/drivers/iris/iris_screen.c
+--- mesa-26.3.0/src/gallium/drivers/iris/iris_screen.c	2026-11-09 22:57:02.000000000 +0100
++++ mesa-26.3.0.aros/src/gallium/drivers/iris/iris_screen.c	2026-12-20 16:51:50.994244409 +0100
+@@ -549,7 +549,9 @@
+    iris_bufmgr_unref(screen->bufmgr);
+    disk_cache_destroy(screen->disk_cache);
+    intel_virtio_unref_fd(screen->winsys_fd);
++#ifndef __AROS__
+    close(screen->winsys_fd);
++#endif
+    ralloc_free(screen);
+ }
+ 
+@@ -721,7 +723,11 @@
+    }
+ 
+    screen->fd = iris_bufmgr_get_fd(screen->bufmgr);
++#ifdef __AROS__
++   screen->winsys_fd = fd;
++#else
+    screen->winsys_fd = os_dupfd_cloexec(fd);
++#endif
+ 
+    screen->id = iris_bufmgr_create_screen_id(screen->bufmgr);
+ 

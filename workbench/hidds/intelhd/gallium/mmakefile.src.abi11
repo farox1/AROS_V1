@@ -1,0 +1,426 @@
+#
+#   Build the Mesa "iris" Gallium driver (Intel Gen8+) as libgallium_iris.a
+#
+#   Contains: gallium/drivers/iris + intel/compiler (brw) + intel/isl +
+#             intel/common + intel/dev + intel/blorp + intel/perf +
+#             intel/genxml (generated) + the AROS winsys.
+#
+#   Modeled on workbench/hidds/nouveau and workbench/devs/monitors/IntelGMA/i915.
+#
+
+include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/workbench/libs/mesa/mesa.cfg
+
+GALLIUM_PATH := $(top_srcdir)/src/gallium
+INTEL_PATH   := $(top_srcdir)/src/intel
+
+IRIS_OBJDIR  := $(top_builddir)/src/gallium/drivers/iris
+INTEL_OBJDIR := $(top_builddir)/src/intel
+GENXML_OBJDIR := $(INTEL_OBJDIR)/genxml
+
+#MM- workbench-hidds-intelhd : hidd-intelhd-gallium-iris
+#MM hidd-intelhd-gallium-iris : hidd-intelhd-gallium-iris-quick
+
+###############################################################################
+# Generated files
+###############################################################################
+
+GENXML_XML := \
+    $(INTEL_PATH)/genxml/gen4.xml \
+    $(INTEL_PATH)/genxml/gen45.xml \
+    $(INTEL_PATH)/genxml/gen5.xml \
+    $(INTEL_PATH)/genxml/gen6.xml \
+    $(INTEL_PATH)/genxml/gen7.xml \
+    $(INTEL_PATH)/genxml/gen75.xml \
+    $(INTEL_PATH)/genxml/gen8.xml \
+    $(INTEL_PATH)/genxml/gen9.xml \
+    $(INTEL_PATH)/genxml/gen10.xml \
+    $(INTEL_PATH)/genxml/gen11.xml \
+    $(INTEL_PATH)/genxml/gen12.xml
+
+GENXML_PACK_H := \
+    $(GENXML_OBJDIR)/gen4_pack.h \
+    $(GENXML_OBJDIR)/gen45_pack.h \
+    $(GENXML_OBJDIR)/gen5_pack.h \
+    $(GENXML_OBJDIR)/gen6_pack.h \
+    $(GENXML_OBJDIR)/gen7_pack.h \
+    $(GENXML_OBJDIR)/gen75_pack.h \
+    $(GENXML_OBJDIR)/gen8_pack.h \
+    $(GENXML_OBJDIR)/gen9_pack.h \
+    $(GENXML_OBJDIR)/gen10_pack.h \
+    $(GENXML_OBJDIR)/gen11_pack.h \
+    $(GENXML_OBJDIR)/gen12_pack.h
+
+GENXML_HEADERS := \
+    $(GENXML_OBJDIR)/genX_xml.h \
+    $(GENXML_OBJDIR)/genX_bits.h \
+    $(GENXML_PACK_H)
+
+$(GENXML_OBJDIR)/genX_xml.h: $(INTEL_PATH)/genxml/gen_zipped_file.py $(GENXML_XML)
+	%mkdir_q dir="$(GENXML_OBJDIR)"
+	$(Q)$(PYTHON) $(INTEL_PATH)/genxml/gen_zipped_file.py $(GENXML_XML) > $@
+
+$(GENXML_OBJDIR)/genX_bits.h: $(INTEL_PATH)/genxml/gen_bits_header.py $(GENXML_XML)
+	%mkdir_q dir="$(GENXML_OBJDIR)"
+	$(Q)$(PYTHON) $(INTEL_PATH)/genxml/gen_bits_header.py $(GENXML_XML) -o $@
+
+$(GENXML_OBJDIR)/%_pack.h: $(INTEL_PATH)/genxml/gen_pack_header.py $(INTEL_PATH)/genxml/%.xml
+	%mkdir_q dir="$(GENXML_OBJDIR)"
+	$(Q)$(PYTHON) $(INTEL_PATH)/genxml/gen_pack_header.py $(INTEL_PATH)/genxml/$*.xml > $@
+
+#MM hidd-intelhd-gallium-iris-generated-genxml : $(GENXML_HEADERS)
+
+ISL_FORMAT_LAYOUT_C := $(INTEL_OBJDIR)/isl/isl_format_layout.c
+
+$(ISL_FORMAT_LAYOUT_C): $(INTEL_PATH)/isl/gen_format_layout.py $(INTEL_PATH)/isl/isl_format_layout.csv
+	%mkdir_q dir="$(dir $@)"
+	$(Q)$(PYTHON) $(INTEL_PATH)/isl/gen_format_layout.py --csv $(INTEL_PATH)/isl/isl_format_layout.csv --out $@
+
+IRIS_DRIINFO_H := $(IRIS_OBJDIR)/iris_driinfo.h
+
+$(IRIS_DRIINFO_H): $(top_srcdir)/src/util/merge_driinfo.py $(GALLIUM_PATH)/auxiliary/pipe-loader/driinfo_gallium.h $(GALLIUM_PATH)/drivers/iris/driinfo_iris.h
+	%mkdir_q dir="$(dir $@)"
+	$(Q)$(PYTHON) $(top_srcdir)/src/util/merge_driinfo.py $(GALLIUM_PATH)/auxiliary/pipe-loader/driinfo_gallium.h $(GALLIUM_PATH)/drivers/iris/driinfo_iris.h > $@
+
+BRW_NIR_TRIG_C := $(INTEL_OBJDIR)/compiler/brw_nir_trig_workarounds.c
+
+$(BRW_NIR_TRIG_C): $(INTEL_PATH)/compiler/brw_nir_trig_workarounds.py $(top_srcdir)/src/compiler/nir/nir_algebraic.py
+	%mkdir_q dir="$(dir $@)"
+	$(Q)$(PYTHON) $(INTEL_PATH)/compiler/brw_nir_trig_workarounds.py -p $(top_srcdir)/src/compiler/nir/ > $@
+
+PERF_METRICS_C := $(INTEL_OBJDIR)/perf/gen_perf_metrics.c
+PERF_METRICS_H := $(INTEL_OBJDIR)/perf/gen_perf_metrics.h
+
+PERF_XML := \
+    $(INTEL_PATH)/perf/oa-hsw.xml \
+    $(INTEL_PATH)/perf/oa-bdw.xml \
+    $(INTEL_PATH)/perf/oa-chv.xml \
+    $(INTEL_PATH)/perf/oa-sklgt2.xml \
+    $(INTEL_PATH)/perf/oa-sklgt3.xml \
+    $(INTEL_PATH)/perf/oa-sklgt4.xml \
+    $(INTEL_PATH)/perf/oa-kblgt2.xml \
+    $(INTEL_PATH)/perf/oa-kblgt3.xml \
+    $(INTEL_PATH)/perf/oa-cflgt2.xml \
+    $(INTEL_PATH)/perf/oa-cflgt3.xml \
+    $(INTEL_PATH)/perf/oa-bxt.xml \
+    $(INTEL_PATH)/perf/oa-glk.xml \
+    $(INTEL_PATH)/perf/oa-cnl.xml \
+    $(INTEL_PATH)/perf/oa-icl.xml \
+    $(INTEL_PATH)/perf/oa-lkf.xml \
+    $(INTEL_PATH)/perf/oa-tgl.xml
+
+$(PERF_METRICS_C) $(PERF_METRICS_H): $(INTEL_PATH)/perf/gen_perf.py $(PERF_XML)
+	%mkdir_q dir="$(dir $(PERF_METRICS_C))"
+	$(Q)$(PYTHON) $(INTEL_PATH)/perf/gen_perf.py --code $(PERF_METRICS_C) --header $(PERF_METRICS_H) $(PERF_XML)
+
+#MM hidd-intelhd-gallium-iris-generated : hidd-intelhd-gallium-iris-generated-genxml $(ISL_FORMAT_LAYOUT_C) $(IRIS_DRIINFO_H) $(BRW_NIR_TRIG_C) $(PERF_METRICS_C)
+
+###############################################################################
+# Include paths
+###############################################################################
+
+USER_INCLUDES += \
+            -I$(top_srcdir)/src \
+            -I$(top_srcdir)/src/intel \
+            -I$(top_srcdir)/src/intel/compiler \
+            -I$(top_srcdir)/src/compiler/nir \
+            -I$(top_builddir)/src/intel \
+            -I$(top_builddir)/src/intel/genxml \
+            -I$(top_builddir)/src/intel/isl \
+            -I$(top_builddir)/src/intel/perf \
+            -I$(top_srcdir)/include \
+            -I$(top_srcdir)/src/gallium \
+            -I$(top_srcdir)/src/gallium/include \
+            -I$(top_srcdir)/src/gallium/auxiliary \
+            -I$(top_srcdir)/src/gallium/drivers \
+            -I$(GALLIUM_PATH)/winsys/iris/drm \
+            -I$(top_srcdir)/src/mesa \
+            -I$(top_srcdir)/src/mapi \
+            -I$(IRIS_OBJDIR) \
+            -I$(INTEL_OBJDIR) \
+            -I$(top_builddir)/src/compiler \
+            -I$(top_builddir)/src/compiler/nir \
+            -I$(top_builddir)/src/compiler/glsl \
+            -I$(SRCDIR)/$(CURDIR) \
+            -I$(SRCDIR)/$(CURDIR)/include \
+            -I$(SRCDIR)/$(CURDIR)/../include \
+            -I$(SRCDIR)/$(CURDIR)/../include/libdrm \
+            -I$(SRCDIR)/$(CURDIR)/../libdrm \
+            -I$(SRCDIR)/$(CURDIR)/../libdrm/intel
+
+# AROS has no O_CLOEXEC (only used by the unsupported dma-buf prime path) and
+# <time.h> must be force-included because Mesa's c11/threads_posix.h uses
+# CLOCK_REALTIME without including it.
+USER_CPPFLAGS += -DO_CLOEXEC=0x1000000 -include time.h
+
+
+USER_CFLAGS += $(MESA_NOWARNFLAGS) $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_UNUSED_VALUE) $(NOWARN_RETURN_TYPE) $(NOWARN_MAYBE_UNINITIALIZED) $(NOWARN_UNUSED_FUNCTION) $(NOWARN_MISLEADING_INDENTATION)
+USER_CXXFLAGS += $(MESA_NOWARNFLAGS) $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_UNUSED_VALUE) $(NOWARN_RETURN_TYPE) $(NOWARN_MAYBE_UNINITIALIZED) $(NOWARN_UNUSED_FUNCTION) $(NOWARN_MISLEADING_INDENTATION)
+
+###############################################################################
+# Source lists
+###############################################################################
+
+IRIS_DRIVER_DIR := $(GALLIUM_PATH)/drivers/iris
+ISL_DIR         := $(INTEL_PATH)/isl
+COMMON_DIR      := $(INTEL_PATH)/common
+DEV_DIR         := $(INTEL_PATH)/dev
+BLORP_DIR       := $(INTEL_PATH)/blorp
+PERF_DIR        := $(INTEL_PATH)/perf
+COMPILER_DIR    := $(INTEL_PATH)/compiler
+
+# iris: everything except the per-gen files (compiled separately below)
+IRIS_C_FILES := \
+    iris_batch \
+    iris_binder \
+    iris_blit \
+    iris_border_color \
+    iris_bufmgr \
+    iris_clear \
+    iris_context \
+    iris_disk_cache \
+    iris_draw \
+    iris_fence \
+    iris_formats \
+    iris_monitor \
+    iris_perf \
+    iris_performance_query \
+    iris_pipe_control \
+    iris_program \
+    iris_program_cache \
+    iris_resolve \
+    iris_resource \
+    iris_screen
+
+IRIS_C_SOURCES := $(addprefix $(IRIS_DRIVER_DIR)/,$(IRIS_C_FILES))
+
+# iris per-gen files (compiled 5x with -DGEN_VERSIONx10)
+IRIS_GEN_FILES := iris_blorp iris_query iris_state
+IRIS_GEN_SOURCES := $(addprefix $(IRIS_DRIVER_DIR)/,$(IRIS_GEN_FILES))
+IRIS_GEN_VERSIONS := 80 90 100 110 120
+
+# intel/compiler
+INTEL_COMPILER_C_FILES := \
+    brw_clip_line \
+    brw_clip_point \
+    brw_clip_tri \
+    brw_clip_unfilled \
+    brw_clip_util \
+    brw_compile_clip \
+    brw_compiler \
+    brw_compile_sf \
+    brw_debug_recompile \
+    brw_disasm \
+    brw_disasm_info \
+    brw_eu_compact \
+    brw_eu_emit \
+    brw_eu_util \
+    brw_eu_validate \
+    brw_interpolation_map \
+    brw_nir_analyze_boolean_resolves \
+    brw_nir_analyze_ubo_ranges \
+    brw_nir_attribute_workarounds \
+    brw_nir \
+    brw_nir_clamp_image_1d_2d_array_sizes \
+    brw_nir_lower_alpha_to_coverage \
+    brw_nir_lower_conversions \
+    brw_nir_lower_cs_intrinsics \
+    brw_nir_lower_image_load_store \
+    brw_nir_lower_mem_access_bit_sizes \
+    brw_nir_opt_peephole_ffma \
+    brw_nir_tcs_workarounds \
+    brw_packed_float \
+    brw_reg_type \
+    brw_vue_map
+
+INTEL_COMPILER_CXX_FILES := \
+    brw_cfg \
+    brw_dead_control_flow \
+    brw_eu \
+    brw_fs_bank_conflicts \
+    brw_fs_cmod_propagation \
+    brw_fs_combine_constants \
+    brw_fs_copy_propagation \
+    brw_fs \
+    brw_fs_cse \
+    brw_fs_dead_code_eliminate \
+    brw_fs_generator \
+    brw_fs_live_variables \
+    brw_fs_lower_pack \
+    brw_fs_lower_regioning \
+    brw_fs_nir \
+    brw_fs_reg_allocate \
+    brw_fs_register_coalesce \
+    brw_fs_saturate_propagation \
+    brw_fs_scoreboard \
+    brw_fs_sel_peephole \
+    brw_fs_validate \
+    brw_fs_visitor \
+    brw_predicated_break \
+    brw_schedule_instructions \
+    brw_shader \
+    brw_vec4_cmod_propagation \
+    brw_vec4_copy_propagation \
+    brw_vec4 \
+    brw_vec4_cse \
+    brw_vec4_dead_code_eliminate \
+    brw_vec4_generator \
+    brw_vec4_gs_nir \
+    brw_vec4_gs_visitor \
+    brw_vec4_live_variables \
+    brw_vec4_nir \
+    brw_vec4_reg_allocate \
+    brw_vec4_surface_builder \
+    brw_vec4_tcs \
+    brw_vec4_tes \
+    brw_vec4_visitor \
+    brw_vec4_vs_visitor \
+    brw_wm_iz \
+    gen6_gs_visitor
+
+INTEL_COMPILER_C_SOURCES := $(addprefix $(COMPILER_DIR)/,$(INTEL_COMPILER_C_FILES))
+INTEL_COMPILER_CXX_SOURCES := $(addprefix $(COMPILER_DIR)/,$(INTEL_COMPILER_CXX_FILES))
+
+# intel/isl (non per-gen)
+ISL_C_FILES := isl isl_drm isl_format isl_storage_image isl_tiled_memcpy_normal
+ISL_C_SOURCES := $(addprefix $(ISL_DIR)/,$(ISL_C_FILES))
+
+# isl per-gen files
+ISL_GEN_FILES := isl_emit_depth_stencil isl_surface_state
+ISL_GEN_SOURCES := $(addprefix $(ISL_DIR)/,$(ISL_GEN_FILES))
+ISL_GEN_EXTRA_40 := $(ISL_DIR)/isl_gen4
+ISL_GEN_EXTRA_60 := $(ISL_DIR)/isl_gen6
+ISL_GEN_EXTRA_70 := $(ISL_DIR)/isl_gen7
+ISL_GEN_EXTRA_80 := $(ISL_DIR)/isl_gen8
+ISL_GEN_EXTRA_90 := $(ISL_DIR)/isl_gen9
+ISL_GEN_EXTRA_120 := $(ISL_DIR)/isl_gen12
+ISL_GEN_VERSIONS := 40 50 60 70 75 80 90 100 110 120
+
+# intel/common (gen_batch_decoder/gen_decoder need expat and are tool-only)
+COMMON_C_FILES := \
+    gen_aux_map \
+    gen_disasm \
+    gen_l3_config \
+    gen_urb_config \
+    intel_log
+COMMON_C_SOURCES := $(addprefix $(COMMON_DIR)/,$(COMMON_C_FILES))
+
+# intel/dev
+DEV_C_FILES := gen_debug gen_device_info
+DEV_C_SOURCES := $(addprefix $(DEV_DIR)/,$(DEV_C_FILES))
+
+# intel/blorp
+BLORP_C_FILES := blorp blorp_blit blorp_clear
+BLORP_C_SOURCES := $(addprefix $(BLORP_DIR)/,$(BLORP_C_FILES))
+
+# intel/perf
+PERF_C_FILES := gen_perf gen_perf_mdapi gen_perf_query
+PERF_C_SOURCES := $(addprefix $(PERF_DIR)/,$(PERF_C_FILES))
+
+# AROS winsys + compat shims
+WINSYS_C_SOURCES := $(SRCDIR)/$(CURDIR)/iris_aros_winsys $(SRCDIR)/$(CURDIR)/iris_aros_compat
+
+GALLIUM_IRIS_C_SOURCES := \
+    $(IRIS_C_SOURCES) \
+    $(INTEL_COMPILER_C_SOURCES) \
+    $(ISL_C_SOURCES) \
+    $(COMMON_C_SOURCES) \
+    $(DEV_C_SOURCES) \
+    $(BLORP_C_SOURCES) \
+    $(PERF_C_SOURCES) \
+    $(WINSYS_C_SOURCES)
+
+GALLIUM_IRIS_CXX_SOURCES := \
+    $(INTEL_COMPILER_CXX_SOURCES)
+
+###############################################################################
+# Per-gen object compilation
+###############################################################################
+
+# iris: iris_blorp/iris_query/iris_state for each gen
+%rule_compile_multi mmake=gallium-iris-gen80 basenames="$(IRIS_GEN_SOURCES)" \
+    targetdir="$(IRIS_OBJDIR)/gen80" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=80" compiler=target
+%rule_compile_multi mmake=gallium-iris-gen90 basenames="$(IRIS_GEN_SOURCES)" \
+    targetdir="$(IRIS_OBJDIR)/gen90" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=90" compiler=target
+%rule_compile_multi mmake=gallium-iris-gen100 basenames="$(IRIS_GEN_SOURCES)" \
+    targetdir="$(IRIS_OBJDIR)/gen100" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=100" compiler=target
+%rule_compile_multi mmake=gallium-iris-gen110 basenames="$(IRIS_GEN_SOURCES)" \
+    targetdir="$(IRIS_OBJDIR)/gen110" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=110" compiler=target
+%rule_compile_multi mmake=gallium-iris-gen120 basenames="$(IRIS_GEN_SOURCES)" \
+    targetdir="$(IRIS_OBJDIR)/gen120" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=120" compiler=target
+
+IRIS_GEN_OBJS := \
+    $(addprefix $(IRIS_OBJDIR)/gen80/,$(addsuffix .o,$(IRIS_GEN_FILES))) \
+    $(addprefix $(IRIS_OBJDIR)/gen90/,$(addsuffix .o,$(IRIS_GEN_FILES))) \
+    $(addprefix $(IRIS_OBJDIR)/gen100/,$(addsuffix .o,$(IRIS_GEN_FILES))) \
+    $(addprefix $(IRIS_OBJDIR)/gen110/,$(addsuffix .o,$(IRIS_GEN_FILES))) \
+    $(addprefix $(IRIS_OBJDIR)/gen120/,$(addsuffix .o,$(IRIS_GEN_FILES)))
+
+# isl: isl_emit_depth_stencil/isl_surface_state for each gen, plus the genN.c files
+%rule_compile_multi mmake=gallium-isl-gen40 basenames="$(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_40)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen40" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=40" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen50 basenames="$(ISL_GEN_SOURCES)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen50" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=50" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen60 basenames="$(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_60)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen60" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=60" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen70 basenames="$(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_70)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen70" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=70" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen75 basenames="$(ISL_GEN_SOURCES)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen75" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=75" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen80 basenames="$(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_80)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen80" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=80" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen90 basenames="$(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_90)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen90" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=90" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen100 basenames="$(ISL_GEN_SOURCES)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen100" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=100" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen110 basenames="$(ISL_GEN_SOURCES)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen110" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=110" compiler=target
+%rule_compile_multi mmake=gallium-isl-gen120 basenames="$(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_120)" \
+    targetdir="$(INTEL_OBJDIR)/isl/gen120" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -DGEN_VERSIONx10=120" compiler=target
+
+ISL_GEN_OBJS := \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen40/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_40)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen50/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen60/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_60)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen70/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_70)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen75/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen80/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_80)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen90/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_90)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen100/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen110/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES)))) \
+    $(addprefix $(INTEL_OBJDIR)/isl/gen120/,$(addsuffix .o,$(notdir $(ISL_GEN_SOURCES) $(ISL_GEN_EXTRA_120))))
+
+# Extra generated C sources that are not part of a driver directory
+EXTRA_GEN_SOURCES := $(ISL_FORMAT_LAYOUT_C:.c=) $(BRW_NIR_TRIG_C:.c=) $(PERF_METRICS_C:.c=)
+EXTRA_GEN_OBJDIR := $(IRIS_OBJDIR)/extra
+%rule_compile_multi mmake=gallium-iris-extra basenames="$(EXTRA_GEN_SOURCES)" \
+    targetdir="$(EXTRA_GEN_OBJDIR)" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS)" compiler=target
+EXTRA_GEN_OBJS := $(addprefix $(EXTRA_GEN_OBJDIR)/,$(addsuffix .o,$(notdir $(EXTRA_GEN_SOURCES))))
+
+# isl SSE4.1 tiled-memcpy (runtime-dispatched by isl.c)
+ISL_SSE41_OBJDIR := $(INTEL_OBJDIR)/isl/sse41
+%rule_compile_multi mmake=gallium-isl-sse41 basenames="$(ISL_DIR)/isl_tiled_memcpy_sse41" \
+    targetdir="$(ISL_SSE41_OBJDIR)" cppflags="$(CPPFLAGS)" cflags="$(CFLAGS) -msse4.1" compiler=target
+ISL_SSE41_OBJ := $(ISL_SSE41_OBJDIR)/isl_tiled_memcpy_sse41.o
+
+###############################################################################
+# The linklib itself
+###############################################################################
+
+%build_linklib mmake=hidd-intelhd-gallium-iris libname=gallium_iris sdk=mesa \
+    objdir=$(IRIS_OBJDIR)/gallium \
+    files="$(GALLIUM_IRIS_C_SOURCES)" \
+    cxxfiles="$(GALLIUM_IRIS_CXX_SOURCES)" \
+    objs="$(IRIS_GEN_OBJS) $(ISL_GEN_OBJS) $(EXTRA_GEN_OBJS) $(ISL_SSE41_OBJ)" \
+    usesdks="config private mesa"
+
+# Every object/dependency file needs the generated headers/sources present
+# before makedepend preprocesses the sources.
+GEN_PREREQS := $(GENXML_HEADERS) $(ISL_FORMAT_LAYOUT_C) $(BRW_NIR_TRIG_C) $(PERF_METRICS_C)
+$(hidd-intelhd-gallium-iris_OBJS) $(hidd-intelhd-gallium-iris_DEPS) \
+$(IRIS_GEN_OBJS) $(IRIS_GEN_OBJS:.o=.d) \
+$(ISL_GEN_OBJS) $(ISL_GEN_OBJS:.o=.d) \
+$(EXTRA_GEN_OBJS) $(EXTRA_GEN_OBJS:.o=.d) \
+$(ISL_SSE41_OBJ) $(ISL_SSE41_OBJ:.o=.d): $(GEN_PREREQS)
+
+%common

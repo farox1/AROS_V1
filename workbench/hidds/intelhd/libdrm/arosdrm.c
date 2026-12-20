@@ -10,6 +10,7 @@
 #include <aros/debug.h>
 #include <proto/exec.h>
 #include <string.h>
+#include <errno.h>
 #include <linux/printk.h>
 #if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
@@ -1417,6 +1418,10 @@ int drmIoctl(int fd, unsigned long request, void *arg)
 {
     int ret = -1;
 
+    /* Mesa reads errno after a failed ioctl (QUERY fallbacks, execbuf ENOMEM
+     * retry, USERPTR/PXP checks, syncobj wait).  Never leave a stale value. */
+    errno = 0;
+
     /* DRM ioctl request numbers are 32-bit; tolerate callers that pass them
      * sign-extended through an int. */
     request &= 0xffffffffUL;
@@ -1430,7 +1435,13 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     {
         struct drm_i915_gem_create *create = arg;
         create->handle = alloc_bo(create->size);
-        ret = create->handle ? 0 : -1;
+        if (create->handle)
+            ret = 0;
+        else
+        {
+            errno = ENOMEM;
+            ret = -1;
+        }
         break;
     }
 
@@ -1500,7 +1511,10 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     }
 
     case DRM_IOCTL_I915_GEM_USERPTR:
-        /* Not supported: iris uses GEM_CREATE, not userptr. */
+        /* Not supported: iris uses GEM_CREATE, not userptr.  Report ENOSYS so
+         * Mesa's probe (which expects EINVAL from a supported kernel) leaves
+         * has_userptr_uapi false instead of advertising user-memory buffers. */
+        errno = ENOSYS;
         ret = -1;
         break;
 
@@ -1818,12 +1832,13 @@ int drmIoctl(int fd, unsigned long request, void *arg)
              * 0x6ffefe000 and slightly hurt throughput). Keep the full 48-bit
              * space, matching what a real i915 context reports. */
             p->value = (uint64_t)(1ULL << 48);
+            ret = 0;
             break;
         default:
-            p->value = 0;
+            errno = EINVAL;
+            ret = -1;
             break;
         }
-        ret = 0;
         break;
     }
 
@@ -1878,6 +1893,15 @@ int drmIoctl(int fd, unsigned long request, void *arg)
 
     case DRM_IOCTL_SYNCOBJ_DESTROY:
     case DRM_IOCTL_SYNCOBJ_WAIT:
+    case DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT:
+    case DRM_IOCTL_SYNCOBJ_SIGNAL:
+    case DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL:
+    case DRM_IOCTL_SYNCOBJ_RESET:
+    case DRM_IOCTL_SYNCOBJ_QUERY:
+    case DRM_IOCTL_SYNCOBJ_TRANSFER:
+    case DRM_IOCTL_SYNCOBJ_EVENTFD:
+        /* Execution is synchronous in this emulation, so every syncobj is
+         * always signalled and waits complete immediately. */
         ret = 0;
         break;
 
@@ -2213,6 +2237,15 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         break;
     }
 
+    if (ret)
+    {
+        if (errno == 0)
+            errno = EINVAL;
+        ret = -1;
+    }
+    else
+        errno = 0;
+
     return ret;
 }
 
@@ -2230,10 +2263,37 @@ void drmMUnmap(int fd, uint32_t handle)
 
 drmVersionPtr drmGetVersion(int fd)
 {
-    return NULL;
+    drmVersionPtr v = (drmVersionPtr)AllocVec(sizeof(drmVersion), MEMF_CLEAR);
+
+    (void)fd;
+    if (!v)
+        return NULL;
+    v->name = (char *)AllocVec(5, MEMF_CLEAR);
+    if (!v->name)
+    {
+        FreeVec(v);
+        return NULL;
+    }
+    v->name[0] = 'i';
+    v->name[1] = '9';
+    v->name[2] = '1';
+    v->name[3] = '5';
+    v->name_len = 4;
+    v->version_major = 1;
+    v->version_minor = 6;
+    v->version_patchlevel = 0;
+    return v;
 }
 
-void drmFreeVersion(drmVersionPtr ptr) {}
+void drmFreeVersion(drmVersionPtr ptr)
+{
+    if (ptr)
+    {
+        if (ptr->name)
+            FreeVec(ptr->name);
+        FreeVec(ptr);
+    }
+}
 
 int drmCreateContext(int fd, drm_context_t *handle) { return 0; }
 int drmDestroyContext(int fd, drm_context_t handle) { return 0; }

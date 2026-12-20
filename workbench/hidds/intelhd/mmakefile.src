@@ -5,20 +5,20 @@
 #
 
 include $(SRCDIR)/config/aros.cfg
+include $(SRCDIR)/workbench/libs/mesa/mesa.cfg
 
 include $(SRCDIR)/$(CURDIR)/sources.drm.mak
 
 # Diagnostic tracing (verbose driver logs): make hidd-intelhd INTELHD_TRACE=1
 USER_CPPFLAGS += -DINTEL_TRACE=$(if $(INTELHD_TRACE),$(INTELHD_TRACE),0)
-# 3D/gallium is not built in this driver.
-USER_CPPFLAGS += -DINTEL_NO_GALLIUM=1
+USER_CPPFLAGS += -DINTEL_NO_GALLIUM=0
 # 2D/3D present diagnostics: make hidd-intelhd INTELHD_DIAG=1
 USER_CPPFLAGS += -DINTELHD_DIAG=$(if $(INTELHD_DIAG),$(INTELHD_DIAG),0)
 
 #MM- workbench-hidds-intelhd : hidd-intelhd-$(AROS_TARGET_CPU)
 #MM- hidd-intelhd-x86_64 : hidd-intelhd
 #MM- hidd-intelhd-i386 : hidd-intelhd
-#MM hidd-intelhd : hidd-intelhd-libdrm hidd-intelhd-drm
+#MM hidd-intelhd : hidd-intelhd-libdrm hidd-intelhd-drm hidd-intelhd-gallium-iris hidd-intelhd-gallium-iris-cxx hidd-intelhd-gallium-iris-ext
 
 ###############################################
 # libdrm wrapper functions -> libdrm_intel.a
@@ -76,8 +76,13 @@ INTELHD_HIDD_C_SOURCES := \
             intelhd_show \
             intelhd_modeset \
             intelhd_ring \
+            intelhd_galliumclass \
             drm-aros/drm_i915_probe \
             arosc_emul \
+            $(SRCDIR)/workbench/libs/mesa/emul_arosc \
+
+MESA_SRC := $(top_srcdir)/src
+MESA_BUILD := $(top_builddir)/src
 
 USER_INCLUDES := \
             -I$(SRCDIR)/$(CURDIR)/include \
@@ -91,13 +96,43 @@ USER_INCLUDES := \
             -I$(SRCDIR)/$(CURDIR)/libdrm/intel \
             -I$(SRCDIR)/$(CURDIR)/libdrm \
             -I$(SRCDIR)/$(CURDIR)/drm \
+            -I$(SRCDIR)/$(CURDIR)/gallium/include \
+            -I$(MESA_SRC) \
+            -I$(MESA_SRC)/intel \
+            -I$(MESA_SRC)/intel/compiler \
+            -I$(MESA_SRC)/compiler \
+            -I$(MESA_SRC)/compiler/nir \
+            -I$(MESA_SRC)/compiler/glsl \
+            -I$(MESA_SRC)/gallium/include \
+            -I$(MESA_SRC)/gallium/auxiliary \
+            -I$(MESA_SRC)/gallium/drivers \
+            -I$(MESA_SRC)/gallium/drivers/iris \
+            -I$(MESA_SRC)/gallium/winsys/iris/drm \
+            -I$(MESA_SRC)/util \
+            -I$(MESA_SRC)/mesa \
+            -I$(MESA_SRC)/mapi \
+            -I$(top_srcdir)/include \
+            -I$(top_srcdir)/include/drm-uapi \
+            -I$(MESA_BUILD) \
 
-NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING)
-USER_CFLAGS += $(NOWARN_FLAGS) -std=gnu99 -include aros/posixc/time.h
-USER_CPPFLAGS += -DHAVE_PTHREAD
+NOWARN_FLAGS := $(NOWARN_UNINITIALIZED) $(NOWARN_STRICT_ALIASING) $(NOWARN_UNUSED_FUNCTION) $(NOWARN_MISSING_FIELD_INITIALIZERS)
+USER_CFLAGS += $(NOWARN_FLAGS) -std=gnu11 -include aros/posixc/time.h -fno-strict-aliasing
+USER_CPPFLAGS += -DHAVE_PTHREAD -DAROS_EMUL_NO_GETTIMEOFDAY=1 -DMAJOR_IN_SYSMACROS=1
+USER_CPPFLAGS += -DINTEL_GPU_EXECBUF=1
+
+USER_LDFLAGS := \
+  -L$(top_libdir) -L$(AROS_LIB) \
+  -Wl,--start-group -lgallium_iris -lgallium_iris_cxx -lgallium_iris_ext \
+  -lcompiler -lgalliumauxiliary -lmesautil \
+  -ldrm_intel -ldrm_core \
+  -loop -lhiddstubs -lz -lpthread -lposixc -lstdc
+ifneq ($(TARGET_LIBATOMIC),)
+USER_LDFLAGS += $(TARGET_CXX_LIBS)
+endif
+USER_LDFLAGS += -Wl,--end-group
 
 %build_module mmake=hidd-intelhd modname=intelhd modtype=hidd \
-    files="$(INTELHD_HIDD_C_SOURCES)" alwayscxxlink=no \
-    uselibs="oop drm_intel drm_core hiddstubs stdcio stdc"
+    files="$(INTELHD_HIDD_C_SOURCES)" alwayscxxlink=yes \
+    uselibs=""
 
 %common
