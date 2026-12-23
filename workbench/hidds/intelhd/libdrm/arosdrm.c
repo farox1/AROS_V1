@@ -854,7 +854,11 @@ void arosdrm_bo_map_ppgtt(uint32_t handle, unsigned long long va,
  */
 static int g_pci_device_id = 0;
 static int g_generation = 0;
-static unsigned int g_next_ctx_id = 1;
+/* ctx 1 is reserved for the boot/selftest default LRC; iris GEM contexts start
+ * at 2 so they always get a private LRC/PPGTT.  Syncobj handles use a separate
+ * namespace so creating fences does not inflate GEM context ids. */
+static unsigned int g_next_ctx_id = 2;
+static unsigned int g_next_syncobj_id = 0x40000000;
 
 void arosdrm_set_device_id(int pci_id, int generation)
 {
@@ -1680,8 +1684,17 @@ int drmIoctl(int fd, unsigned long request, void *arg)
             gem_bo_entry *b = find_bo(objects[0].handle);
             if (b && b->data)
             {
+                static int _exn;
+                BOOL exlog = (_exn < 8);
                 int is_blt = ((execbuf->flags & I915_EXEC_RING_MASK) ==
                               I915_EXEC_BLT);
+                if (exlog) {
+                    _exn++;
+                    printk(KERN_DEBUG "[AROS DRM] exec #%d ctx=%d count=%u len=%u flags=0x%llx\n",
+                        _exn, hw_ctx_id, (unsigned)execbuf->buffer_count,
+                        (unsigned)execbuf->batch_len,
+                        (unsigned long long)execbuf->flags);
+                }
                 /* Map every exec object's GPU VA (iris softpin offset) to its
                  * physical backing so the context PPGTT resolves them, and
                  * write every object's CPU-cached contents back to memory so
@@ -1692,6 +1705,13 @@ int drmIoctl(int fd, unsigned long request, void *arg)
                     for (i = 0; i < execbuf->buffer_count; i++)
                     {
                         gem_bo_entry *e = find_bo(objects[i].handle);
+                        if (exlog && i < 16)
+                            printk(KERN_DEBUG "[AROS DRM]   obj%u h=%u off=0x%llx "
+                                "fl=0x%x data=%p size=%u\n", i,
+                                (unsigned)objects[i].handle,
+                                (unsigned long long)objects[i].offset,
+                                (unsigned)objects[i].flags,
+                                e ? e->data : NULL, e ? (unsigned)e->size : 0);
                         if (e && e->data)
                         {
                             /* Mesa iris keeps its BOs CPU-mapped and writes them
@@ -1715,6 +1735,15 @@ int drmIoctl(int fd, unsigned long request, void *arg)
                                   b->offset64, b->data, execbuf->batch_len) == 0)
                 {
                     ret = 0;
+                    arosd_exec_unlock();
+                    break;
+                }
+                if (!is_blt)
+                {
+                    /* Never feed a 3D render batch to the 2D software BLT
+                     * interpreter; fail the execbuffer cleanly instead. */
+                    errno = EIO;
+                    ret = -1;
                     arosd_exec_unlock();
                     break;
                 }
@@ -1886,7 +1915,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     case DRM_IOCTL_SYNCOBJ_CREATE:
     {
         struct drm_syncobj_create *sc = arg;
-        sc->handle = g_next_ctx_id++;
+        sc->handle = g_next_syncobj_id++;
         ret = 0;
         break;
     }

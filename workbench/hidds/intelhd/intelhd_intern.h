@@ -21,6 +21,8 @@ void intelhd_compat_log(const char *fmt, ...);
 
 BOOL intelhd_timer_init(void);
 VOID intelhd_timer_exit(void);
+UQUAD intelhd_gettime_us(void);
+VOID intelhd_sleep_us(struct Task *task, UQUAD us);
 
 #define GTT_FB_ADDR 0xd0000000UL
 
@@ -114,6 +116,7 @@ struct HIDDIntelHDBitMapData
 
     ULONG   pitch;          /* Width of single data row in bytes */
     UBYTE   bytesperpixel;  /* In bytes, how many bytes to store a pixel */
+    HIDDT_StdPixFmt stdpixfmt; /* Native pixel format of this bitmap */
     struct
     {
         ULONG height;           /* Height of bitmap in pixels */
@@ -552,6 +555,7 @@ extern int intelhd_ring_register_gpu_submit(struct IntelHDCardData *carddata);
 extern void intelhd_gt_rps_init(struct IntelHDCardData *carddata);
 extern void intelhd_gt_rps_busy(struct IntelHDCardData *carddata);
 extern void intelhd_gt_rps_idle(struct IntelHDCardData *carddata);
+extern void intelhd_gt_rps_restore(struct IntelHDCardData *carddata);
 /* Serializes the whole EXECBUFFER2 path (PPGTT mapping + submit + completion
  * wait) between multiple GL contexts/threads in one process. */
 extern void intelhd_exec_lock(void);

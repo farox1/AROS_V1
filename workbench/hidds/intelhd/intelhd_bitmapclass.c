@@ -191,6 +191,7 @@ OOP_Object *METHOD(IntelHDBitMap, Root, New)
     bmdata->drawable.height = height;
     bmdata->drawable.depth = bmdata->drawable.bitsPerPixel = depth;
     bmdata->bytesperpixel = bytesperpixel ? bytesperpixel : 4;
+    bmdata->stdpixfmt = stdfmt;
 
     bmdata->is_framebuffer = GetTagData(aHidd_BitMap_FrameBuffer, 0, msg->attrList) ? TRUE : FALSE;
     bmdata->displayable = bmdata->is_framebuffer ? TRUE : (displayable ? TRUE : FALSE);

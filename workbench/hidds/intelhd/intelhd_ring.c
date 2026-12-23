@@ -360,7 +360,7 @@ static IntelHDRing g_rings[INTEL_RING_COUNT];
 /* Additional logical render contexts (iris hw_ctx_id -> one LRC each).  The
  * default context lives in g_rings[INTEL_RING_RCS]; slots here are for the
  * other windows.  The engine-global HWS/CSB page stays in g_rings[RCS]. */
-#define INTEL_LRC_MAX 8
+#define INTEL_LRC_MAX 16
 static IntelHDRing  g_lrc[INTEL_LRC_MAX];
 static IntelHDRing *g_cur_lrc = NULL;
 #if INTEL_ASYNC_TEST || INTEL_ASYNC_SUBMIT
@@ -548,10 +548,10 @@ static void dump_batch_raw(const char *name, const ULONG *d, ULONG dw)
  * distinct GPU address space) per GL window; the AROS HIDD shares one LRC and
  * the Mesa bufmgr, so each hw_ctx_id gets its own page tables here.  The LRC's
  * PDP0 is switched per submit. */
-#define PPGTT_MAX_PAGES 8192
+#define PPGTT_MAX_PAGES 4096
 #define PPGTT_MAP_CACHE 8192
 #define PPGTT_PPM_HASH 16384
-#define PPGTT_CTX_MAX 8
+#define PPGTT_CTX_MAX 16
 
 struct ihd_ppctx
 {
@@ -760,8 +760,9 @@ static void ring_forcewake_get(struct IntelHDCardData *cd)
                                 FORCEWAKE_ACK_RENDER_GEN9);
     BOOL b = ring_fw_get_domain(cd, FORCEWAKE_BLITTER_GEN9,
                                 FORCEWAKE_ACK_BLITTER_GEN9);
-    printk(KERN_DEBUG "[IntelHD ring] forcewake: render=%s blitter=%s\n",
-        r ? "OK" : "FAIL", b ? "OK" : "FAIL");
+    if (!r || !b)
+        printk(KERN_DEBUG "[IntelHD ring] forcewake: render=%s blitter=%s\n",
+            r ? "OK" : "FAIL", b ? "OK" : "FAIL");
 }
 
 static void ring_forcewake_put(struct IntelHDCardData *cd)
@@ -1154,7 +1155,7 @@ static void ctx_reg(ULONG *regs, ULONG pos, ULONG reg, ULONG val)
 static unsigned long long build_ppgtt(struct IntelHDCardData *carddata,
     struct ihd_ppctx *c)
 {
-    const ULONG pages = PPGTT_MAX_PAGES;   /* 32 MiB of page tables (bump allocated) */
+    const ULONG pages = PPGTT_MAX_PAGES;   /* 16 MiB of page tables (bump allocated) */
     unsigned long long *v;
     int fresh = (c->virt == NULL);
 
@@ -1246,10 +1247,11 @@ static BOOL lrc_is_extra(ULONG id)
 
 /* Select (or lazily create) the PPGTT for an iris hardware context id.
  *
- * Single-window fast path (the pre-multi-LRC behaviour): all iris GEM
- * contexts of the first/only window share the default LRC's page tables.
- * Only contexts that were created while a second window existed (and thus
- * already have an extra LRC) keep a private address space. */
+ * Every iris GEM context gets its own address space, even inside a single
+ * window: iris creates separate render/compute/blitter batch contexts per GL
+ * context, and they must not share an LRC/PPGTT (a compute/blit batch would
+ * otherwise clobber the render context's GPU state and shader/cache state).
+ */
 static struct ihd_ppctx *
 ppgtt_get(struct IntelHDCardData *carddata, ULONG id)
 {
@@ -1257,20 +1259,6 @@ ppgtt_get(struct IntelHDCardData *carddata, ULONG id)
 
     if (!id)
         id = 1;
-    /* First/only window: alias every context to the default PPGTT and remember
-     * it as primary.  Primary ids stay aliased even after a second window
-     * opens, otherwise the first window would migrate to a new LRC/PPGTT
-     * mid-app and its next batch would start from the wrong context state. */
-    if (id != 1 && !lrc_is_extra(id))
-    {
-        if (primary_has(id))
-            id = 1;
-        else if (g_pipe_screens <= 1)
-        {
-            primary_add(id);
-            id = 1;
-        }
-    }
 
     for (i = 0; i < PPGTT_CTX_MAX; i++)
     {
@@ -1371,6 +1359,12 @@ void intelhd_ppgtt_map(struct IntelHDCardData *carddata, ULONG ctx_id,
             }
             g_ppm[found].pa = pa; g_ppm[found].size = size;
         } else if (g_ppm_n < PPGTT_MAP_CACHE) {
+            static int _nl = 0;
+            if (_nl < 40) {
+                printk(KERN_DEBUG "[IntelHD ppgtt] VA MAP va=0x%llx pa=0x%llx size=%llu ctx=%lu\n",
+                    va, pa, size, (unsigned long)ctx_id);
+                _nl++;
+            }
             g_ppm[g_ppm_n].va = va; g_ppm[g_ppm_n].pa = pa;
             g_ppm[g_ppm_n].size = size;
             ppm_hash_add(va, g_ppm_n);
@@ -1423,8 +1417,10 @@ void intelhd_ppgtt_map(struct IntelHDCardData *carddata, ULONG ctx_id,
                 GEN8_PTE_RW | GEN8_PPGTT_PTE;
             if (pt[i1] != npte)
             {
-                if (pt[i1])
-                    g_ppgtt_dirty = 1;    /* remap: TLB invalidation needed */
+                /* Any mapping change (including the first mapping of a VA or
+                 * a newly allocated page-table page) needs a TLB/state-cache
+                 * invalidation before the GPU next walks the PPGTT. */
+                g_ppgtt_dirty = 1;
                 pt[i1] = npte;
                 ppgtt_mark_page(pt);
                 g_gtt_flush_needed = 1;   /* global GTT flush at submit */
@@ -1899,18 +1895,10 @@ static IntelHDRing *lrc_get(struct IntelHDCardData *carddata, ULONG hw_ctx_id)
             free_slot = i;
     }
 
-    /* First/only window (and any context first seen then) keeps using the
-     * default LRC forever.  Only contexts created while a second window is
-     * already open get a private LRC/PPGTT. */
-    if (primary_has(hw_ctx_id) || (g_pipe_screens <= 1 && !lrc_is_extra(hw_ctx_id)))
-    {
-        if (g_pipe_screens <= 1)
-            primary_add(hw_ctx_id);
-        g_cur_lrc = def;
-        (void)ppgtt_get(carddata, 1);
-        return def;
-    }
-
+    /* Every distinct iris hardware context gets its own LRC and PPGTT.
+     * iris creates one hw context per batch engine (render/compute/blitter),
+     * and Mesa tracks their GPU/cache state as isolated contexts; aliasing
+     * them onto the default LRC lets one batch clobber another's state. */
     if (free_slot < 0)
     {
         printk(KERN_DEBUG "[IntelHD ring] LRC table full (hw_ctx=%lu)\n", (unsigned long)hw_ctx_id);
@@ -2248,6 +2236,14 @@ static int intelhd_ring_execlists_submit_dwords(struct IntelHDCardData *carddata
      * unconditional g_pipe_screens > 1 flush was wasted work on every submit.
      * INTEL_FORCE_MW_PC=1 restores it as a diagnostic fallback. */
     pc_dw = (g_ppgtt_dirty || (INTEL_FORCE_MW_PC && g_pipe_screens > 1)) ? 12 : 0;
+    if (pc_dw) {
+        static int _pl = 0;
+        if (_pl < 60) {
+            printk(KERN_DEBUG "[IntelHD ring] TLB/state flush: submit=%u bytes=%lu\n",
+                (unsigned)r->submit_count, (unsigned long)dw * 4);
+            _pl++;
+        }
+    }
     pad = ((pc_dw + body + 11) & 1) ? 1 : 0;   /* 8-byte aligned tail */
     total = pc_dw + body + pad + 11;
 
@@ -2930,10 +2926,9 @@ static int hidd_gpu_submit(void *ctx, int hw_ctx_id, int is_blt,
 #else
     {
         static int _gs;
-        BOOL trace = (_gs < 4);
+        BOOL         trace = (_gs < 4);
         if (trace) { _gs++; printk(KERN_DEBUG "[IntelHD ring] gpu_submit enter bytes=%lu screens=%lu\n",
             batch_bytes, (unsigned long)g_pipe_screens); }
-        printk(KERN_DEBUG "[IntelHD ring] gpu_submit: RCS batch bytes=%lu\n", batch_bytes);
         if (intelhd_ring_init_execlists(cd, INTEL_RING_RCS, 1))
         {
             printk(KERN_DEBUG "[IntelHD ring] gpu_submit: execlists init failed\n");
@@ -2957,7 +2952,8 @@ static int hidd_gpu_submit(void *ctx, int hw_ctx_id, int is_blt,
         g_ring_async = 0;
 #endif
         if (trace) printk(KERN_DEBUG "[IntelHD ring] gpu_submit done rc=%d\n", rc);
-        printk(KERN_DEBUG "[IntelHD ring] gpu_submit: rc=%d\n", rc);
+        if (rc)
+            printk(KERN_DEBUG "[IntelHD ring] gpu_submit: rc=%d\n", rc);
     }
     return rc;
 #endif
@@ -3194,6 +3190,12 @@ static ULONG g_gt_rps_rp0;      /* 16.66 MHz units */
 static ULONG g_gt_rps_rpn;
 static int   g_gt_rps_enabled;
 static int   g_gt_rps_busy;
+static int   g_gt_rps_saved_valid;
+static struct {
+    ULONG rc_ctl, pg_enable, rc_video_freq, rp_down_timeout, rp_idle_hyst;
+    ULONG rp_up_ei, rp_up_threshold, rp_down_ei, rp_down_threshold;
+    ULONG pmintrmsk, rp_irq_limits, rp_control, rpnsweq;
+} g_gt_rps_saved;
 
 static void intelhd_gt_rps_req(struct IntelHDCardData *cd, ULONG freq, int busy)
 {
@@ -3207,19 +3209,52 @@ static void intelhd_gt_rps_req(struct IntelHDCardData *cd, ULONG freq, int busy)
 
 void intelhd_gt_rps_busy(struct IntelHDCardData *cd)
 {
+    /* Keep RP0 for the whole duration of a pipe screen; toggling RPNSWREQ +
+     * forcewake on every submit/present costs more than it saves.  The
+     * original RPS/RC6 state is restored when the last screen is destroyed. */
     intelhd_gt_rps_req(cd, g_gt_rps_rp0, 1);
 }
 
 void intelhd_gt_rps_idle(struct IntelHDCardData *cd)
 {
-#if INTEL_GT_RPS_STATIC
     (void)cd;
+}
+
+void intelhd_gt_rps_restore(struct IntelHDCardData *cd)
+{
+#if INTEL_GT_RPS
+    if (!g_gt_rps_enabled || !g_gt_rps_saved_valid)
+        return;
+
+    if (g_rcs_hung || !cd || !cd->mmio)
+    {
+        g_gt_rps_enabled = 0;
+        g_gt_rps_busy = 0;
+        g_gt_rps_saved_valid = 0;
+        return;
+    }
+
+    ring_forcewake_get(cd);
+    ring_write(cd, IHD_RP_CONTROL, g_gt_rps_saved.rp_control);
+    ring_write(cd, IHD_RPNSWREQ, g_gt_rps_saved.rpnsweq);
+    ring_write(cd, IHD_PMINTRMSK, g_gt_rps_saved.pmintrmsk);
+    ring_write(cd, IHD_RP_INTERRUPT_LIMITS, g_gt_rps_saved.rp_irq_limits);
+    ring_write(cd, IHD_RP_DOWN_THRESHOLD, g_gt_rps_saved.rp_down_threshold);
+    ring_write(cd, IHD_RP_UP_THRESHOLD, g_gt_rps_saved.rp_up_threshold);
+    ring_write(cd, IHD_RP_DOWN_EI, g_gt_rps_saved.rp_down_ei);
+    ring_write(cd, IHD_RP_UP_EI, g_gt_rps_saved.rp_up_ei);
+    ring_write(cd, IHD_RP_IDLE_HYSTERSIS, g_gt_rps_saved.rp_idle_hyst);
+    ring_write(cd, IHD_RP_DOWN_TIMEOUT, g_gt_rps_saved.rp_down_timeout);
+    ring_write(cd, IHD_RC_VIDEO_FREQ, g_gt_rps_saved.rc_video_freq);
+    ring_write(cd, 0xA210, g_gt_rps_saved.pg_enable);
+    ring_write(cd, 0xA090, g_gt_rps_saved.rc_ctl);
+    ring_forcewake_put(cd);
+
+    g_gt_rps_enabled = 0;
+    g_gt_rps_busy = 0;
+    g_gt_rps_saved_valid = 0;
 #else
-    /* Called from present, outside the exec lock.  Serialise the forcewake +
-     * MMIO update with submits from other windows/contexts. */
-    intelhd_exec_lock();
-    intelhd_gt_rps_req(cd, g_gt_rps_rpn, 0);
-    intelhd_exec_unlock();
+    (void)cd;
 #endif
 }
 
@@ -3270,6 +3305,24 @@ void intelhd_gt_rps_init(struct IntelHDCardData *carddata)
         ULONG rc_ctl = ring_read(carddata, 0xA090);   /* GEN6_RC_CONTROL  */
         ULONG rc_pg  = ring_read(carddata, 0xA210);   /* GEN9_PG_ENABLE   */
 
+        if (!g_gt_rps_saved_valid)
+        {
+            g_gt_rps_saved.rc_ctl = rc_ctl;
+            g_gt_rps_saved.pg_enable = rc_pg;
+            g_gt_rps_saved.rc_video_freq = ring_read(carddata, IHD_RC_VIDEO_FREQ);
+            g_gt_rps_saved.rp_down_timeout = ring_read(carddata, IHD_RP_DOWN_TIMEOUT);
+            g_gt_rps_saved.rp_idle_hyst = ring_read(carddata, IHD_RP_IDLE_HYSTERSIS);
+            g_gt_rps_saved.rp_up_ei = ring_read(carddata, IHD_RP_UP_EI);
+            g_gt_rps_saved.rp_up_threshold = ring_read(carddata, IHD_RP_UP_THRESHOLD);
+            g_gt_rps_saved.rp_down_ei = ring_read(carddata, IHD_RP_DOWN_EI);
+            g_gt_rps_saved.rp_down_threshold = ring_read(carddata, IHD_RP_DOWN_THRESHOLD);
+            g_gt_rps_saved.pmintrmsk = ring_read(carddata, IHD_PMINTRMSK);
+            g_gt_rps_saved.rp_irq_limits = ring_read(carddata, IHD_RP_INTERRUPT_LIMITS);
+            g_gt_rps_saved.rp_control = ring_read(carddata, IHD_RP_CONTROL);
+            g_gt_rps_saved.rpnsweq = ring_read(carddata, IHD_RPNSWREQ);
+            g_gt_rps_saved_valid = 1;
+        }
+
         ring_write(carddata, 0xA090, 0);
         ring_write(carddata, 0xA210, 0);
         printk(KERN_DEBUG "[IntelHD] GT RPS: RC_CONTROL=0x%08lx PG_ENABLE=0x%08lx -> "
@@ -3306,7 +3359,7 @@ void intelhd_gt_rps_init(struct IntelHDCardData *carddata)
         0x02   /* GEN6_RP_DOWN_IDLE_AVG        */);
 
     printk(KERN_DEBUG "[IntelHD] GT RPS: cap=0x%08lx RP0=%lu MHz RP1=%lu MHz min=%lu MHz "
-        "(dynamic RP0 on submit / RPn on present, PM IRQs masked)\n",
+        "(RP0 while GL active, restored on last screen close)\n",
         cap, (unsigned long)rp0_raw * 50,
         (unsigned long)rp1_raw * 50, (unsigned long)min_raw * 50);
 

@@ -535,6 +535,30 @@ BOOL HiddIntelHDWriteFromRAM(
     struct HIDDIntelHDBitMapData *bmdata = OOP_INST_DATA(cl, o);
     UBYTE dstBpp = bmdata->bytesperpixel;
 
+    /* Fast path for the GL present path: DisplayResource hands us
+     * PIPE_FORMAT_B8G8R8A8 (RECTFMT_BGRA32 -> BGRA32), while AROS window/
+     * screen bitmaps are BGR032 (same B,G,R bytes, X/alpha byte ignored) or
+     * BGRA32. A raw 4-byte row copy is byte-exact for the colour channels and
+     * avoids the generic per-pixel ConvertPixels path, which at 2000 fps held
+     * globalLock/CPU long enough to stall unrelated 2D window creation. */
+    if (dstBpp == 4 &&
+        ((srcPixFmt == vHidd_StdPixFmt_BGRA32 &&
+          (bmdata->stdpixfmt == vHidd_StdPixFmt_BGR032 ||
+           bmdata->stdpixfmt == vHidd_StdPixFmt_BGRA32 ||
+           bmdata->stdpixfmt == vHidd_StdPixFmt_Unknown)) ||
+         (srcPixFmt == vHidd_StdPixFmt_BGR032 &&
+          (bmdata->stdpixfmt == vHidd_StdPixFmt_BGR032 ||
+           bmdata->stdpixfmt == vHidd_StdPixFmt_Unknown))))
+    {
+        struct pHidd_BitMap_CopyMemBox32 __m =
+        {
+            SD(cl)->mid_CopyMemBox32, src, 0, 0, dst,
+            0, 0, width, height, srcPitch, dstPitch
+        }, *m = &__m;
+        OOP_DoMethod(o, (OOP_Msg)m);
+        return TRUE;
+    }
+
     switch(srcPixFmt)
     {
     case vHidd_StdPixFmt_Native:
