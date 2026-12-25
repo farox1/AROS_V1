@@ -150,3 +150,84 @@ VOID intelhd_sleep_us(struct Task *task, UQUAD us)
     slot->req->tr_time.tv_micro = (ULONG)(us % 1000000ULL);
     DoIO((struct IORequest *)slot->req);
 }
+
+/* Present pacing interval in microseconds. Default 16000 (60 Hz). Set
+ * ENV:INTELHD_PRESENT_HZ=0 to disable the cap, or any other Hz value. */
+ULONG intelhd_present_interval_us(void)
+{
+    static int cached = -1;
+    static ULONG interval;
+
+    if (cached < 0)
+    {
+        char buf[16];
+
+        cached = 1;
+        interval = 16000;
+        if (GetVar("INTELHD_PRESENT_HZ", buf, sizeof(buf), 0) > 0)
+        {
+            ULONG hz = 0;
+            char *p = buf;
+
+            while (*p >= '0' && *p <= '9')
+                hz = hz * 10 + (ULONG)(*p++ - '0');
+            if (hz == 0)
+                interval = 0;
+            else
+            {
+                if (hz > 1000)
+                    hz = 1000;
+                interval = 1000000 / hz;
+            }
+        }
+    }
+    return interval;
+}
+
+/* Small yield inserted after a skipped 3D present so a CPU-bound GL app does
+ * not starve Shell/Intuition/disk tasks when the display itself is paced.
+ * Default 25 us (empirically keeps Shell responsive without meaningful FPS
+ * loss); ENV:INTELHD_YIELD_US=0 disables it. */
+ULONG intelhd_render_yield_us(void)
+{
+    static int cached = -1;
+    static ULONG yield_us;
+
+    if (cached < 0)
+    {
+        char buf[16];
+
+        cached = 1;
+        yield_us = 25;
+        if (GetVar("INTELHD_YIELD_US", buf, sizeof(buf), 0) > 0)
+        {
+            ULONG v = 0;
+            char *p = buf;
+
+            while (*p >= '0' && *p <= '9')
+                v = v * 10 + (ULONG)(*p++ - '0');
+            yield_us = v;
+        }
+    }
+    return yield_us;
+}
+
+/* Asynchronous GPU submission switch. Off by default: testing showed the
+ * synchronous submit path is faster (1500 fps uncapped vs ~160 fps async)
+ * because the async completion waits are broader and interact badly with
+ * present/readback. ENV:INTELHD_ASYNC=1 enables the experimental path. */
+BOOL intelhd_async_enabled(void)
+{
+    static int cached = -1;
+
+    if (cached < 0)
+    {
+        char buf[8];
+
+        cached = 0;
+        if (GetVar("INTELHD_ASYNC", buf, sizeof(buf), 0) > 0 &&
+            (buf[0] == '1' || buf[0] == 'y' || buf[0] == 'Y'))
+            cached = 1;
+    }
+    return cached ? TRUE : FALSE;
+}

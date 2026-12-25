@@ -1447,9 +1447,7 @@ void intelhd_ring_reset_ppgtt(struct IntelHDCardData *carddata)
 {
     int i;
 
-#if INTEL_ASYNC_SUBMIT
-    intelhd_ring_wait_3d(carddata);
-#endif
+    (void)carddata;
     primary_clear();
 
     /* New app/first screen: drop every context's private page tables so the
@@ -2944,7 +2942,7 @@ static int hidd_gpu_submit(void *ctx, int hw_ctx_id, int is_blt,
         }
         if (trace) printk(KERN_DEBUG "[IntelHD ring] gpu_submit ring ready, submitting\n");
 #if INTEL_ASYNC_SUBMIT
-        g_ring_async = 1;
+        g_ring_async = intelhd_async_enabled();
 #endif
         rc = intelhd_ring_submit_buf(cd, INTEL_RING_RCS, batch_virt,
             (ULONG)batch_bytes);
@@ -3028,9 +3026,7 @@ static void intelhd_ring_free_context(struct IntelHDCardData *carddata, ULONG id
     if (!carddata || !id)
         return;
 
-#if INTEL_ASYNC_SUBMIT
     intelhd_ring_wait_3d(carddata);
-#endif
     intelhd_exec_lock();
 
     primary_remove(id);
@@ -3077,11 +3073,10 @@ static void hidd_ctx_destroy(void *ctx, int hw_ctx_id)
     intelhd_ring_free_context((struct IntelHDCardData *)ctx, (ULONG)hw_ctx_id);
 }
 
-#if INTEL_ASYNC_SUBMIT
 /*
  * Wait until every RCS logical context has completed up to the seqno that was
- * current when this call started.  Used at CPU readback (present), at
- * pipe-screen destroy and at the per-app PPGTT reset.  Batches within one ring
+ * current when this call started.  Used at CPU readback (present/GEM_WAIT), at
+ * pipe-screen destroy and at context teardown.  Batches within one ring
  * complete in order, so waiting for its newest seqno covers all older ones.
  */
 void intelhd_ring_wait_3d(struct IntelHDCardData *carddata)
@@ -3094,7 +3089,7 @@ void intelhd_ring_wait_3d(struct IntelHDCardData *carddata)
     int n = 0, i;
 
     (void)carddata;
-    if (g_rcs_hung)
+    if (!intelhd_async_enabled() || g_rcs_hung)
         return;
 
     intelhd_exec_lock();
@@ -3139,7 +3134,6 @@ void intelhd_ring_wait_3d(struct IntelHDCardData *carddata)
         }
     }
 }
-#endif
 
 /* ------------------------------------------------------------------------- */
 /* Gen9 GT frequency (RPS)                                                   */
@@ -3369,6 +3363,12 @@ void intelhd_gt_rps_init(struct IntelHDCardData *carddata)
 #endif
 }
 
+static void hidd_wait3d(void *ctx)
+{
+    if (intelhd_async_enabled())
+        intelhd_ring_wait_3d((struct IntelHDCardData *)ctx);
+}
+
 int intelhd_ring_register_gpu_submit(struct IntelHDCardData *carddata)
 {
     if (intelhd_ring_init_execlists(carddata, INTEL_RING_RCS, 1))
@@ -3380,6 +3380,7 @@ int intelhd_ring_register_gpu_submit(struct IntelHDCardData *carddata)
     arosdrm_set_ppgtt_map(hidd_ppgtt_map, carddata);
     arosdrm_set_exec_lock(hidd_exec_lock, hidd_exec_unlock, NULL);
     arosdrm_set_ctx_destroy(hidd_ctx_destroy, carddata);
+    arosdrm_set_wait3d(hidd_wait3d, carddata);
     printk(KERN_DEBUG "[IntelHD ring] GPU execbuf hook registered (RCS execlists)\n");
 #if defined(INTEL_RING_TEST)
     intelhd_ring_test_execbuf(carddata);

@@ -100,7 +100,13 @@ struct pHidd_Gallium_DisplayResource
  * resource itself (zero-copy overlay, scanout flip, or its own DMA blit)
  * overrides this and returns TRUE. The base class returns FALSE and the
  * caller (gallium.library BltPipeResourceRastPort) falls back to the
- * per-cliprect DisplayResource loop. */
+ * per-cliprect DisplayResource loop.
+ *
+ * A driver overriding this is called BEFORE LockLayerRom with unclipped
+ * coordinates. It must handle the RastPort clip/Layer ClipRects itself and
+ * acquire LockLayerRom only around the actual bitmap update/compositor
+ * notification. Returning TRUE consumes the whole-window present; returning
+ * FALSE lets the caller run the legacy locked per-cliprect path. */
 struct pHidd_Gallium_DisplayResourceRP
 {
     STACKED OOP_MethodID            mID;

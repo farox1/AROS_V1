@@ -89,6 +89,29 @@ static BOOL ClipAxis(LONG *src, LONG *dest, LONG *size, LONG lo, LONG hi)
     if (!IsLayerVisible(L))
         return;
 
+    {
+        /* Whole-window present: a driver that can flip/overlay/blit the
+         * resource itself handles this and returns TRUE.  This is tried
+         * BEFORE LockLayerRom so a driver can pace/skip display updates
+         * without taking the layer lock at the render rate.  The driver is
+         * responsible for clipping and its own layer lock when it copies.
+         * FALSE falls through to the per-cliprect DisplayResource loop. */
+        struct pHidd_Gallium_DisplayResourceRP rpmsg = {
+            .mID      = ((struct GalliumBase *)GalliumBase)->galliumMId_DisplayResourceRP,
+            .resource = srcPipeResource,
+            .srcx     = xSrc,
+            .srcy     = ySrc,
+            .rastport = destRP,
+            .dstx     = xDest,
+            .dsty     = yDest,
+            .width    = xSize,
+            .height   = ySize,
+        };
+
+        if (OOP_DoMethod((OOP_Object *)pipe, (OOP_Msg)&rpmsg))
+            return;
+    }
+
     LockLayerRom(L);
     {
         struct Rectangle *clip = NULL;
@@ -119,29 +142,6 @@ static BOOL ClipAxis(LONG *src, LONG *dest, LONG *size, LONG lo, LONG hi)
         }
         if (!ClipAxis(&xSrc, &xDest, &xSize, left, right) ||
             !ClipAxis(&ySrc, &yDest, &ySize, top, bottom))
-        {
-            UnlockLayerRom(L);
-            return;
-        }
-    }
-
-    {
-        /* Whole-window present: a driver that can flip/overlay/blit the
-         * resource itself handles this and returns TRUE. FALSE falls
-         * through to the per-cliprect DisplayResource loop below. */
-        struct pHidd_Gallium_DisplayResourceRP rpmsg = {
-            .mID      = ((struct GalliumBase *)GalliumBase)->galliumMId_DisplayResourceRP,
-            .resource = srcPipeResource,
-            .srcx     = xSrc,
-            .srcy     = ySrc,
-            .rastport = destRP,
-            .dstx     = xDest,
-            .dsty     = yDest,
-            .width    = xSize,
-            .height   = ySize,
-        };
-
-        if (OOP_DoMethod((OOP_Object *)pipe, (OOP_Msg)&rpmsg))
         {
             UnlockLayerRom(L);
             return;

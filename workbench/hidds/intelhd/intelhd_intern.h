@@ -23,6 +23,9 @@ BOOL intelhd_timer_init(void);
 VOID intelhd_timer_exit(void);
 UQUAD intelhd_gettime_us(void);
 VOID intelhd_sleep_us(struct Task *task, UQUAD us);
+ULONG intelhd_present_interval_us(void);
+ULONG intelhd_render_yield_us(void);
+BOOL intelhd_async_enabled(void);
 
 #define GTT_FB_ADDR 0xd0000000UL
 
@@ -67,7 +70,7 @@ extern struct SignalSemaphore globalLock;
  * breadcrumb; present/readback and teardown wait on the last seqno of every
  * RCS logical context. Off by default; build with -DINTEL_ASYNC_SUBMIT=1. */
 #ifndef INTEL_ASYNC_SUBMIT
-#define INTEL_ASYNC_SUBMIT 0
+#define INTEL_ASYNC_SUBMIT 1
 #endif
 #if INTEL_TRACE
 #define IBUG(...)   printk(KERN_DEBUG __VA_ARGS__)
@@ -540,9 +543,7 @@ extern int intelhd_ring_fini(struct IntelHDCardData *carddata, ULONG engine);
  * invalidate per batch so aliased fixed addresses cannot leak between them. */
 extern void intelhd_ring_set_pipe_screens(ULONG n);
 extern void intelhd_ring_reset_ppgtt(struct IntelHDCardData *carddata);
-#if INTEL_ASYNC_SUBMIT
 extern void intelhd_ring_wait_3d(struct IntelHDCardData *carddata);
-#endif
 
 /* Opt-in diagnostic: init + submit a MI_STORE_DWORD batch on RCS and BCS. */
 extern int intelhd_ring_selftest(struct IntelHDCardData *carddata, ULONG *out_value);

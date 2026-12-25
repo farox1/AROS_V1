@@ -755,6 +755,8 @@ static arosdrm_exec_lock_fn exec_unlock_fn = NULL;
 static void *exec_lock_ctx = NULL;
 static arosdrm_ctx_destroy_fn ctx_destroy_fn = NULL;
 static void *ctx_destroy_ctx = NULL;
+static arosdrm_wait3d_fn wait3d_fn = NULL;
+static void *wait3d_ctx = NULL;
 
 void arosdrm_set_ctx_destroy(arosdrm_ctx_destroy_fn fn, void *ctx)
 {
@@ -770,6 +772,12 @@ void arosdrm_set_exec_lock(arosdrm_exec_lock_fn lock,
     exec_unlock_fn = unlock;
     exec_lock_ctx = ctx;
     intelhd_compat_log("[AROS DRM] exec lock %s\n", lock ? "registered" : "cleared");
+}
+
+void arosdrm_set_wait3d(arosdrm_wait3d_fn fn, void *ctx)
+{
+    wait3d_fn = fn;
+    wait3d_ctx = ctx;
 }
 
 static void arosd_exec_lock(void)
@@ -1598,7 +1606,9 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     }
 
     case DRM_IOCTL_I915_GEM_WAIT:
-        ret = 0; /* Always ready */
+        if (wait3d_fn)
+            wait3d_fn(wait3d_ctx);
+        ret = 0;
         break;
 
     case DRM_IOCTL_I915_GEM_MMAP_GTT:

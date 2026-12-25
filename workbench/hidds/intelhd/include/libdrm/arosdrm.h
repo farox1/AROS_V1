@@ -242,5 +242,9 @@ typedef void (*arosdrm_exec_lock_fn)(void *ctx);
 extern void         arosdrm_set_exec_lock(arosdrm_exec_lock_fn lock,
                                           arosdrm_exec_lock_fn unlock,
                                           void *ctx);
+/* Wait-for-GPU hook. Called from DRM_IOCTL_I915_GEM_WAIT (glFinish,
+ * readback, bo_wait_rendering) so asynchronous submission can complete. */
+typedef void (*arosdrm_wait3d_fn)(void *ctx);
+extern void         arosdrm_set_wait3d(arosdrm_wait3d_fn fn, void *ctx);
 
 #endif

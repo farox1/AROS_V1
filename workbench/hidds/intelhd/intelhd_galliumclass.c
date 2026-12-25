@@ -11,9 +11,14 @@
 #include <proto/utility.h>
 #include <proto/exec.h>
 #include <proto/graphics.h>
+#include <proto/layers.h>
+#include <proto/alib.h>
 #include <proto/cybergraphics.h>
 
 #include <cybergraphx/cybergraphics.h>
+#include <graphics/rastport.h>
+#include <graphics/rpattr.h>
+#include <hidd/gfx.h>
 
 #include <hidd/gallium.h>
 #include <gallium/gallium.h>
@@ -153,6 +158,7 @@ APTR METHOD(IntelHDGallium, Hidd_Gallium, CreatePipeScreen)
     IntelHD_ScreenLock();
     if (g_intelhd_pipe_screens == 0)
     {
+        intelhd_ring_wait_3d(carddata);
         intelhd_exec_lock();
         intelhd_ring_reset_ppgtt(carddata);
         intelhd_gt_rps_init(carddata);
@@ -186,6 +192,7 @@ VOID METHOD(IntelHDGallium, Hidd_Gallium, DestroyPipeScreen)
     last = (g_intelhd_pipe_screens == 0);
     IntelHD_ScreenUnlock();
 
+    intelhd_ring_wait_3d(&SD(cl)->carddata);
     if (screen && screen->destroy)
         screen->destroy(screen);
 
@@ -200,64 +207,72 @@ VOID METHOD(IntelHDGallium, Hidd_Gallium, DestroyPipeScreen)
     }
 }
 
-VOID METHOD(IntelHDGallium, Hidd_Gallium, DisplayResource)
+static ULONG present_count;
+static struct {
+    struct Task *task;
+    UQUAD last_us;
+} pace[16];
+static ULONG pace_next;
+
+/* Decide whether this task may copy/update the display now.  With do_sleep
+ * the submitting app is throttled as before (used by the per-rect fallback);
+ * without it the app keeps rendering at full speed and only display updates
+ * are paced (used by DisplayResourceRP). */
+static BOOL IntelHD_PresentPace(BOOL do_sleep)
 {
-    static ULONG present_count;
-    static struct {
-        struct Task *task;
-        UQUAD last_us;
-    } pace[16];
-    static ULONG pace_next;
-    struct iris_resource *res = (struct iris_resource *)msg->resource;
+    struct Task *task;
+    UQUAD now;
+    ULONG interval_us, i, slot = 16;
+
+    interval_us = intelhd_present_interval_us();
+    if (!interval_us)
+        return TRUE;
+
+    task = FindTask(NULL);
+    now = intelhd_gettime_us();
+    if (!now)
+        return TRUE;
+
+    for (i = 0; i < 16; i++)
+    {
+        if (pace[i].task == task)
+        {
+            slot = i;
+            break;
+        }
+        if (pace[i].task == NULL && slot == 16)
+            slot = i;
+    }
+    if (slot == 16)
+    {
+        slot = pace_next++ & 15;
+        pace[slot].last_us = 0;
+    }
+    pace[slot].task = task;
+
+    if (pace[slot].last_us &&
+        (now - pace[slot].last_us) < (UQUAD)interval_us)
+    {
+        if (!do_sleep)
+            return FALSE;
+        intelhd_sleep_us(task, (UQUAD)interval_us - (now - pace[slot].last_us));
+        now = intelhd_gettime_us();
+    }
+    pace[slot].last_us = now;
+    return TRUE;
+}
+
+static void IntelHD_PresentRect(struct iris_resource *res, APTR bitmap,
+    ULONG srcx, ULONG srcy, ULONG dstx, ULONG dsty, ULONG width, ULONG height)
+{
     struct iris_bo *bo;
     APTR map;
     UBYTE *base;
-    ULONG pitch, bytes, row, off, pixfmt, first_word = 0;
+    ULONG pitch, bytes, row, pixfmt, first_word = 0;
     struct RastPort rp;
-    struct Task *task;
-    UQUAD now;
-    ULONG i, slot = 16;
 
-    if (!res || !res->bo || !msg->bitmap || !msg->width || !msg->height)
+    if (!res || !res->bo || !bitmap || !width || !height)
         return;
-
-    /* The AROS compositor/2D path cannot sustain an uncapped 3D app's present
-     * rate: at thousands of presents per second it holds the layer/bitmap
-     * locks so often that opening another window (e.g. a Shell) stalls for
-     * seconds.  Throttle the on-screen copy per presenting task to ~60 Hz;
-     * the GL app keeps rendering at its own rate and the latest frame is
-     * shown on the next paced present. */
-    task = FindTask(NULL);
-    now = intelhd_gettime_us();
-    if (now)
-    {
-        for (i = 0; i < 16; i++)
-        {
-            if (pace[i].task == task)
-            {
-                slot = i;
-                break;
-            }
-            if (pace[i].task == NULL && slot == 16)
-                slot = i;
-        }
-        if (slot == 16)
-        {
-            slot = pace_next++ & 15;
-            pace[slot].last_us = 0;
-        }
-        pace[slot].task = task;
-        if (pace[slot].last_us && (now - pace[slot].last_us) < 16000ULL)
-        {
-            /* Also slow the submitting app down to ~60 Hz: returning without
-             * sleeping still lets it render/submit thousands of frames per
-             * second, starving the rest of the system.  Use a microsecond
-             * timer so the cap is 60 fps rather than AROS Delay()'s 50 Hz. */
-            intelhd_sleep_us(task, 16000ULL - (now - pace[slot].last_us));
-            now = intelhd_gettime_us();
-        }
-        pace[slot].last_us = now;
-    }
 
     bo = res->bo;
     map = iris_bo_map(NULL, bo, MAP_READ);
@@ -270,27 +285,26 @@ VOID METHOD(IntelHDGallium, Hidd_Gallium, DisplayResource)
 
     base = (UBYTE *)map + res->offset;
     pitch = res->surf.row_pitch_B;
-    bytes = (ULONG)msg->width * 4;
+    bytes = width * 4;
     pixfmt = RECTFMT_BGRA32;
 
     if (res->base.b.format == PIPE_FORMAT_B5G6R5_UNORM)
     {
-        bytes = (ULONG)msg->width * 2;
+        bytes = width * 2;
         pixfmt = RECTFMT_RGB16PC;
     }
 
     /* GPU->CPU coherency for the presented rectangle. */
     {
-        UBYTE *first = base + (ULONG)msg->srcy * pitch +
-                       (ULONG)msg->srcx * (bytes / msg->width);
+        UBYTE *first = base + srcy * pitch + srcx * (bytes / width);
 
         if (bytes && pitch == bytes)
         {
-            IntelHD_ClflushRange(first, bytes * (ULONG)msg->height);
+            IntelHD_ClflushRange(first, bytes * height);
         }
         else
         {
-            for (row = 0; row < (ULONG)msg->height; row++)
+            for (row = 0; row < height; row++)
                 IntelHD_ClflushRange(first + row * pitch, bytes);
         }
         __asm__ __volatile__("sfence" ::: "memory");
@@ -309,15 +323,187 @@ VOID METHOD(IntelHDGallium, Hidd_Gallium, DisplayResource)
             (unsigned long long)bo->size, (unsigned)res->base.b.format,
             (unsigned)res->surf.tiling, (unsigned)res->aux.usage,
             (unsigned long long)res->offset, (unsigned long)pitch,
-            (unsigned long)msg->srcx, (unsigned long)msg->srcy,
-            (unsigned long)msg->dstx, (unsigned long)msg->dsty,
-            (unsigned long)msg->width, (unsigned long)msg->height,
+            (unsigned long)srcx, (unsigned long)srcy,
+            (unsigned long)dstx, (unsigned long)dsty,
+            (unsigned long)width, (unsigned long)height,
             map, (unsigned long)first_word);
     }
     present_count++;
 
     InitRastPort(&rp);
-    rp.BitMap = msg->bitmap;
-    WritePixelArray(base, msg->srcx, msg->srcy, pitch, &rp,
-                    msg->dstx, msg->dsty, msg->width, msg->height, pixfmt);
+    rp.BitMap = bitmap;
+    WritePixelArray(base, srcx, srcy, pitch, &rp,
+                    dstx, dsty, width, height, pixfmt);
+}
+
+VOID METHOD(IntelHDGallium, Hidd_Gallium, DisplayResource)
+{
+    struct iris_resource *res = (struct iris_resource *)msg->resource;
+
+    if (!res || !res->bo || !msg->bitmap || !msg->width || !msg->height)
+        return;
+
+    /* Fallback path: copy to the window bitmap at a paced rate and throttle
+     * the app as well so the compositor is not flooded. */
+    if (!IntelHD_PresentPace(TRUE))
+        return;
+
+    intelhd_ring_wait_3d(&SD(cl)->carddata);
+    IntelHD_PresentRect(res, msg->bitmap, msg->srcx, msg->srcy,
+        msg->dstx, msg->dsty, msg->width, msg->height);
+}
+
+static BOOL IntelHD_ClipAxis(LONG *src, LONG *dest, LONG *size,
+    LONG lo, LONG hi)
+{
+    QUAD start = *dest;
+    QUAD end = start + *size;
+    QUAD source = *src;
+
+    if (start < lo)
+    {
+        source += lo - start;
+        start = lo;
+    }
+    if (end > hi + 1)
+        end = hi + 1;
+    if (end <= start || source > 0x7fffffff)
+        return FALSE;
+
+    *src = source;
+    *dest = start;
+    *size = end - start;
+    return TRUE;
+}
+
+/* Whole-window present.  The app renders at full speed; only the copy into
+ * the window bitmap and the compositor UpdateRect are limited to the
+ * configured display rate.  This avoids the ABIv1 compositor stall when a GL
+ * app presents thousands of frames per second without slowing the app down. */
+IPTR METHOD(IntelHDGallium, Hidd_Gallium, DisplayResourceRP)
+{
+    struct pHidd_Gallium_DisplayResourceRP *rpmsg =
+        (struct pHidd_Gallium_DisplayResourceRP *)msg;
+    struct iris_resource *res = (struct iris_resource *)rpmsg->resource;
+    struct RastPort *destRP = rpmsg->rastport;
+    struct Layer *L;
+    struct Rectangle renderable, result;
+    struct Rectangle *clip = NULL;
+    IPTR flags = 0;
+    struct TagItem tags[] = {
+        { RPTAG_ClipRectangle, (IPTR)&clip },
+        { RPTAG_ClipRectangleFlags, (IPTR)&flags },
+        { TAG_DONE }
+    };
+    struct ClipRect *CR;
+    LONG xSrc, ySrc, xDest, yDest, xSize, ySize;
+    LONG left, top, right, bottom;
+    BOOL copied = FALSE;
+
+    if (!res || !res->bo || !destRP || !(L = destRP->Layer) ||
+        rpmsg->width <= 0 || rpmsg->height <= 0)
+        return TRUE;
+
+    if (!IsLayerVisible(L))
+        return TRUE;
+
+    /* Too early: let the app continue rendering without taking the layer
+     * lock, touching the bitmap or updating the compositor.  The latest frame
+     * is shown at the next paced present. */
+    if (!IntelHD_PresentPace(FALSE))
+    {
+        ULONG yield_us = intelhd_render_yield_us();
+
+        if (yield_us)
+            intelhd_sleep_us(FindTask(NULL), yield_us);
+        return TRUE;
+    }
+
+    xSrc = rpmsg->srcx;
+    ySrc = rpmsg->srcy;
+    xDest = rpmsg->dstx;
+    yDest = rpmsg->dsty;
+    xSize = rpmsg->width;
+    ySize = rpmsg->height;
+
+    LockLayerRom(L);
+
+    /* Same RastPort clip / layer bounds clipping as BltPipeResourceRastPort. */
+    left = 0;
+    top = 0;
+    right = L->bounds.MaxX - L->bounds.MinX;
+    bottom = L->bounds.MaxY - L->bounds.MinY;
+    GetRPAttrsA(destRP, tags);
+    if (clip)
+    {
+        LONG x = clip->MaxX;
+        LONG y = clip->MaxY;
+
+        if (flags & RPCRF_RELRIGHT)
+            x += right;
+        if (flags & RPCRF_RELBOTTOM)
+            y += bottom;
+        if (clip->MinX > left)
+            left = clip->MinX;
+        if (clip->MinY > top)
+            top = clip->MinY;
+        if (x < right)
+            right = x;
+        if (y < bottom)
+            bottom = y;
+    }
+    if (!IntelHD_ClipAxis(&xSrc, &xDest, &xSize, left, right) ||
+        !IntelHD_ClipAxis(&ySrc, &yDest, &ySize, top, bottom))
+    {
+        UnlockLayerRom(L);
+        return TRUE;
+    }
+
+    intelhd_ring_wait_3d(&SD(cl)->carddata);
+
+    renderable.MinX = L->bounds.MinX + xDest;
+    renderable.MaxX = L->bounds.MinX + xDest + xSize - 1;
+    renderable.MinY = L->bounds.MinY + yDest;
+    renderable.MaxY = L->bounds.MinY + yDest + ySize - 1;
+
+    for (CR = L->ClipRect; CR; CR = CR->Next)
+    {
+        if (CR->lobs)
+            continue;
+        if (!AndRectRect(&renderable, &CR->bounds, &result))
+            continue;
+
+        IntelHD_PresentRect(res, destRP->BitMap,
+            xSrc + result.MinX - L->bounds.MinX - xDest,
+            ySrc + result.MinY - L->bounds.MinY - yDest,
+            result.MinX, result.MinY,
+            result.MaxX - result.MinX + 1,
+            result.MaxY - result.MinY + 1);
+        copied = TRUE;
+    }
+
+    if (copied)
+    {
+        OOP_Object *bm = HIDD_BM_OBJ(destRP->BitMap);
+        IPTR display = 0;
+        WORD x = renderable.MinX;
+        WORD y = renderable.MinY;
+        UWORD w = renderable.MaxX - renderable.MinX + 1;
+        UWORD h = renderable.MaxY - renderable.MinY + 1;
+
+        OOP_GetAttr(bm, SD(cl)->bitMapAttrBase + aoHidd_BitMap_Display, &display);
+        if (display)
+            HIDD_Display_UpdateRect((OOP_Object *)display, bm, x, y, w, h);
+        else
+        {
+            struct pHidd_BitMap_UpdateRect urmsg = {
+                .mID = OOP_GetMethodID((STRPTR)"hidd.gfx.bitmap", moHidd_BitMap_UpdateRect),
+                .x = x, .y = y, .width = w, .height = h
+            };
+            OOP_DoMethod(bm, (OOP_Msg)&urmsg);
+        }
+    }
+
+    UnlockLayerRom(L);
+    return TRUE;
 }
